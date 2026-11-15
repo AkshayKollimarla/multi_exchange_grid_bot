@@ -331,6 +331,18 @@ const MAKER_FEE_RATE = {
 function feeRateFor(priceSource) {
   return MAKER_FEE_RATE[priceSource] ?? 0.0005;   // 0.05% conservative default
 }
+// Per-side target distance. buyTargetSpread: how far ABOVE a filled BUY its
+// SELL target sits. sellTargetSpread: how far BELOW a filled SELL its BUY
+// target sits. Configs from before the split only have targetSpread, which
+// then applies to both sides exactly as before.
+function targetSpreadFor(cfg, entrySide) {
+  const v = entrySide === "sell" ? cfg?.sellTargetSpread : cfg?.buyTargetSpread;
+  return Number(v != null && v !== "" ? v : cfg?.targetSpread) || 0;
+}
+function fmtTargets(cfg) {
+  const b = targetSpreadFor(cfg, "buy"), s = targetSpreadFor(cfg, "sell");
+  return b === s ? `${b}` : `buy ${b} / sell ${s}`;
+}
 function estimateFee(priceSource, price, qty, isInverse) {
   // Inverse (coin-margined) contracts: qty is already the USD notional
   // (contracts), so the fee base is qty alone — multiplying by price again
@@ -574,7 +586,7 @@ function tgStatusText(botId) {
 
 ⚙️ <b>Sell spacing :</b> <code>$${cfg?.avgSellSpacing||"—"}</code>
 ⚙️ <b>Buy  spacing :</b> <code>$${cfg?.avgBuySpacing||"—"}</code>
-⚙️ <b>Target spread:</b> <code>$${cfg?.targetSpread||"—"}</code>
+⚙️ <b>Target spread:</b> <code>$${cfg ? fmtTargets(cfg) : "—"}</code>
 ⚙️ <b>Qty / step   :</b> <code>${cfg?.qtyPerStep||"—"}</code>
 📏 <b>Distance     :</b> <code>$${cfg?.distance||"—"}</code>`;
 }
@@ -641,7 +653,7 @@ Symbol  : <code>${cfg?.symbol||"—"}</code>
 RTs     : <code>${r.count}</code>
 PnL/RT  : <code>+$${(r.perRtPnl||0).toFixed(4)}</code>
 Gross   : <code>$${(r.pnl||0).toFixed(4)}</code>
-Avg spread : <code>$${(r.avgSpread||0).toFixed(4)}</code>  (target: <code>$${cfg?.targetSpread||0}</code>)
+Avg spread : <code>$${(r.avgSpread||0).toFixed(4)}</code>  (target: <code>$${cfg ? fmtTargets(cfg) : 0}</code>)
 ${feesSection}Buys    : <code>${r.periodBuys}</code>   Sells: <code>${r.periodSells}</code>
 
 Tap 📥 CSV for full 24h export.`;
@@ -1273,6 +1285,8 @@ async function tgDoRestart(chatId, botId, sellSpread, buySpread, targetSpread, q
     avgSellSpacing : parseFloat(sellSpread),
     avgBuySpacing  : parseFloat(buySpread),
     targetSpread   : parseFloat(targetSpread),
+    buyTargetSpread : parseFloat(targetSpread),
+    sellTargetSpread: parseFloat(targetSpread),
     qtyPerStep     : parseFloat(qty),
     distance       : parseFloat(distance),
   } : {
@@ -1281,6 +1295,8 @@ async function tgDoRestart(chatId, botId, sellSpread, buySpread, targetSpread, q
     avgSellSpacing : parseFloat(sellSpread),
     avgBuySpacing  : parseFloat(buySpread),
     targetSpread   : parseFloat(targetSpread),
+    buyTargetSpread : parseFloat(targetSpread),
+    sellTargetSpread: parseFloat(targetSpread),
     qtyPerStep     : parseFloat(qty),
     distance       : parseFloat(distance),
     telegramToken  : process.env.TELEGRAM_BOT_TOKEN,
@@ -2398,9 +2414,10 @@ async function processFilledOrder(botId, tracked, order) {
 
   if (tracked.type === "entry") {
     const targetSide  = tracked.side === "sell" ? "buy" : "sell";
+    const tsp = targetSpreadFor(cfg, tracked.side);
     const targetPrice = tracked.side === "sell"
-      ? roundPrice(fillPrice - cfg.targetSpread, tickSize)
-      : roundPrice(fillPrice + cfg.targetSpread, tickSize);
+      ? roundPrice(fillPrice - tsp, tickSize)
+      : roundPrice(fillPrice + tsp, tickSize);
 
     bot.pendingRoundTrips.push({
       id: `rt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -2422,9 +2439,10 @@ async function processFilledOrder(botId, tracked, order) {
     const matched = bot.pendingRoundTrips.filter(rt => rt.targetOrderId === tracked.id);
     if (matched.length === 0) {
       const entrySide  = tracked.side === "buy" ? "sell" : "buy";
+      const etsp = targetSpreadFor(cfg, entrySide);
       const entryPrice = tracked.side === "buy"
-        ? roundPrice(fillPrice + cfg.targetSpread, tickSize)
-        : roundPrice(fillPrice - cfg.targetSpread, tickSize);
+        ? roundPrice(fillPrice + etsp, tickSize)
+        : roundPrice(fillPrice - etsp, tickSize);
       const fallbackIdx = bot.pendingRoundTrips.findIndex(
         rt => rt.openSide === entrySide && Math.abs(rt.openPrice - entryPrice) < tickSize
       );
@@ -2634,9 +2652,10 @@ async function placeTargetOrder(botId, filledSide, fillPrice, fillQty) {
   const { tickSize, stepSize } = await getMarketInfo(bot.exchange, cfg.symbol, bot);
 
   const targetSide  = filledSide === "sell" ? "buy" : "sell";
+  const ptsp = targetSpreadFor(cfg, filledSide);
   const targetPrice = filledSide === "sell"
-    ? roundPrice(fillPrice - cfg.targetSpread, tickSize)
-    : roundPrice(fillPrice + cfg.targetSpread, tickSize);
+    ? roundPrice(fillPrice - ptsp, tickSize)
+    : roundPrice(fillPrice + ptsp, tickSize);
   const qty = roundQty(fillQty, stepSize);
 
   // ── Smart sharing/promotion at the target price ──
@@ -2905,7 +2924,8 @@ async function maintainGrid(botId, currentPrice) {
   const stepEps = 1e-9;   // float noise only — 0.3 vs 0.31 must NOT count as equal
   const equalStepGrid =
     Math.abs(sSpace - bSpace) <= stepEps &&
-    Math.abs(sSpace - Math.abs(cfg.targetSpread)) <= stepEps;
+    Math.abs(sSpace - Math.abs(targetSpreadFor(cfg, "buy")))  <= stepEps &&
+    Math.abs(sSpace - Math.abs(targetSpreadFor(cfg, "sell"))) <= stepEps;
   const justFilled = equalStepGrid ? bot.lastTargetFill : null;
   const isJustFilledLevel = (side, price) =>
     !!justFilled && justFilled.side === side &&
@@ -3675,7 +3695,7 @@ function calcLiveStats(exchangeKey) {
   const netPnl    = grossPnl - rtFees;
 
   const qty = bot.config?.qtyPerStep    || 0;
-  const tsp = bot.config?.targetSpread  || 0;
+  const tsp = (targetSpreadFor(bot.config, "buy") + targetSpreadFor(bot.config, "sell")) / 2;
 
   let totalFees = 0;
   for (const f of fills) totalFees += (f.fee || 0);
@@ -3701,7 +3721,7 @@ function calcLiveStats(exchangeKey) {
 
 function getRoundTripReport(exchangeKey, fromTs, toTs) {
   const bot = bots[exchangeKey];
-  const tsp = bot.config?.targetSpread || 0;
+  const tsp = (targetSpreadFor(bot.config, "buy") + targetSpreadFor(bot.config, "sell")) / 2;
   const qty = bot.config?.qtyPerStep   || 0;
 
   // SINGLE SOURCE OF TRUTH: completedRoundTrips, filtered by closeTs in [fromTs, toTs]
@@ -3798,7 +3818,7 @@ function buildCsvReport(exchangeKey, fromTs, toTs) {
     r.pnl.toFixed(6),
     cfg.qtyPerStep ?? "",
     r.avgSpread.toFixed(6),
-    cfg.targetSpread ?? "",
+    fmtTargets(cfg),
     cfg.distance ?? "",
     r.totalFees.toFixed(6),
     r.totalRebates.toFixed(6),
@@ -3871,7 +3891,7 @@ function buildCsvFromDbReport(report, { exchangeKey, symbol, fromTs, toTs }) {
     Number(report.pnl).toFixed(6),
     cfg.qtyPerStep ?? "",
     Number(report.avgSpread).toFixed(6),
-    cfg.targetSpread ?? "",
+    fmtTargets(cfg),
     cfg.distance ?? "",
     Number(report.totalFees).toFixed(6),
     Number(report.totalRebates || 0).toFixed(6),
@@ -5848,7 +5868,11 @@ app.post("/api/start", async (req, res) => {
     return res.status(400).json({ error: `${which} missing in .env file` });
   }
 
-  const required = ["priceSource","symbol","distance","avgSellSpacing","avgBuySpacing","targetSpread","qtyPerStep"];
+  // Targets: separate buy/sell (buyTargetSpread / sellTargetSpread), or the
+  // older single targetSpread for both sides.
+  if ((cfg.buyTargetSpread == null || cfg.buyTargetSpread === "") && cfg.targetSpread != null && cfg.targetSpread !== "") cfg.buyTargetSpread = cfg.targetSpread;
+  if ((cfg.sellTargetSpread == null || cfg.sellTargetSpread === "") && cfg.targetSpread != null && cfg.targetSpread !== "") cfg.sellTargetSpread = cfg.targetSpread;
+  const required = ["priceSource","symbol","distance","avgSellSpacing","avgBuySpacing","buyTargetSpread","sellTargetSpread","qtyPerStep"];
   for (const f of required) {
     if (!cfg[f] && cfg[f] !== 0) { removeBotInstance(botId); return res.status(400).json({ error: `Missing field: ${f}` }); }
   }
@@ -5856,7 +5880,10 @@ app.post("/api/start", async (req, res) => {
   cfg.distance       = parseFloat(cfg.distance);
   cfg.avgSellSpacing = parseFloat(cfg.avgSellSpacing);
   cfg.avgBuySpacing  = parseFloat(cfg.avgBuySpacing);
-  cfg.targetSpread   = parseFloat(cfg.targetSpread);
+  cfg.buyTargetSpread  = parseFloat(cfg.buyTargetSpread);
+  cfg.sellTargetSpread = parseFloat(cfg.sellTargetSpread);
+  // Kept for anything that still reads the single value (Telegram restart hint).
+  cfg.targetSpread     = cfg.buyTargetSpread;
   cfg.qtyPerStep     = parseFloat(cfg.qtyPerStep);
 
   // Spacing is a distance between grid levels — must be strictly positive.
@@ -5866,6 +5893,12 @@ app.post("/api/start", async (req, res) => {
   if (!(cfg.avgSellSpacing > 0) || !(cfg.avgBuySpacing > 0)) {
     removeBotInstance(botId);
     return res.status(400).json({ error: "avgSellSpacing / avgBuySpacing must be positive numbers" });
+  }
+  // A zero/negative target would put the closing order at or past its own
+  // entry price — the round trip could never take profit.
+  if (!(cfg.buyTargetSpread > 0) || !(cfg.sellTargetSpread > 0)) {
+    removeBotInstance(botId);
+    return res.status(400).json({ error: "Buy target / Sell target must be positive numbers" });
   }
 
   try {

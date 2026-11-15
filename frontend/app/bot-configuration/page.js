@@ -24,7 +24,7 @@ const ENV_KEYS_NOTE = {
 
 const emptyForm = {
   priceSource: "binance_spot", accountId: "", symbol: "",
-  distance: "", avgSellSpacing: "", avgBuySpacing: "", targetSpread: "", qtyPerStep: "",
+  distance: "", avgSellSpacing: "", avgBuySpacing: "", sellTargetSpread: "", buyTargetSpread: "", qtyPerStep: "",
 };
 
 function BotConfigurationInner() {
@@ -78,7 +78,9 @@ function BotConfigurationInner() {
           distance: cfg.distance ?? "",
           avgSellSpacing: cfg.avgSellSpacing ?? "",
           avgBuySpacing: cfg.avgBuySpacing ?? "",
-          targetSpread: cfg.targetSpread ?? "",
+          // Bots saved before the buy/sell split only have targetSpread.
+          sellTargetSpread: cfg.sellTargetSpread ?? cfg.targetSpread ?? "",
+          buyTargetSpread: cfg.buyTargetSpread ?? cfg.targetSpread ?? "",
           qtyPerStep: cfg.qtyPerStep ?? "",
         }));
         setPendingSymbol(cfg.symbol || null);
@@ -133,7 +135,8 @@ function BotConfigurationInner() {
       const body = {
         priceSource: form.priceSource, symbol: form.symbol, distance: form.distance,
         avgSellSpacing: form.avgSellSpacing, avgBuySpacing: form.avgBuySpacing,
-        targetSpread: form.targetSpread, qtyPerStep: form.qtyPerStep,
+        sellTargetSpread: form.sellTargetSpread, buyTargetSpread: form.buyTargetSpread,
+        qtyPerStep: form.qtyPerStep,
       };
       if (form.accountId) body.accountId = form.accountId;
       const data = await apiPost("/api/start", body);
@@ -215,11 +218,20 @@ function BotConfigurationInner() {
 
               <div className="section-title">Grid Parameters</div>
               <div className="field"><label>Distance ($)</label><input type="number" step="0.01" placeholder="e.g. 10" value={form.distance} onChange={(e) => setField("distance", e.target.value)} disabled={starting} /></div>
+              {/* Above the entry price: sell entries every Sell Spacing, each
+                  closed by a buy Sell Target below it. Below: buy entries every
+                  Buy Spacing, each closed by a sell Buy Target above it. */}
               <div className="row-2">
                 <div className="field"><label>Sell Spacing ($)</label><input type="number" step="0.01" placeholder="e.g. 1" value={form.avgSellSpacing} onChange={(e) => setField("avgSellSpacing", e.target.value)} disabled={starting} /></div>
-                <div className="field"><label>Buy Spacing ($)</label><input type="number" step="0.01" placeholder="e.g. 1" value={form.avgBuySpacing} onChange={(e) => setField("avgBuySpacing", e.target.value)} disabled={starting} /></div>
+                <div className="field"><label>Sell Target ($)</label><input type="number" step="0.01" placeholder="e.g. 1" value={form.sellTargetSpread} onChange={(e) => setField("sellTargetSpread", e.target.value)} disabled={starting} /></div>
               </div>
-              <div className="field"><label>Target Spread ($)</label><input type="number" step="0.01" placeholder="e.g. 0.5" value={form.targetSpread} onChange={(e) => setField("targetSpread", e.target.value)} disabled={starting} /></div>
+              <div className="row-2">
+                <div className="field"><label>Buy Spacing ($)</label><input type="number" step="0.01" placeholder="e.g. 1.5" value={form.avgBuySpacing} onChange={(e) => setField("avgBuySpacing", e.target.value)} disabled={starting} /></div>
+                <div className="field"><label>Buy Target ($)</label><input type="number" step="0.01" placeholder="e.g. 1.5" value={form.buyTargetSpread} onChange={(e) => setField("buyTargetSpread", e.target.value)} disabled={starting} /></div>
+              </div>
+              <div className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
+                Sell target: how far below a filled sell its buy-back sits. Buy target: how far above a filled buy its sell sits.
+              </div>
               <div className="field">
                 <label>Quantity Per Step{isInverseSymbol ? ` (${coinLabel} coins)` : ""}</label>
                 <input type="number" step="0.001" placeholder="e.g. 0.1" value={form.qtyPerStep} onChange={(e) => setField("qtyPerStep", e.target.value)} disabled={starting} />
