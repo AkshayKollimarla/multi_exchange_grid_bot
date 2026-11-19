@@ -2700,11 +2700,13 @@ async function placeTargetOrder(botId, filledSide, fillPrice, fillQty) {
 
   // Post-only on all exchanges for maker fees:
   //   Hyperliquid: placeSingleOrder routes through hyperliquidNativeOrders (Alo)
-  //   Binance: timeInForce GTX (spot) / postOnly (futures)
+  //   Binance: postOnly only — ccxt turns it into LIMIT_MAKER on spot and
+  //            timeInForce GTX on futures (see maintainGrid for why GTX
+  //            must not be passed ourselves)
   //   Deribit: post_only
   let params = {};
   if (exchangeKey === "deribit") params = { post_only: true };
-  else if (exchangeKey === "binance") params = { timeInForce: "GTX", postOnly: true };
+  else if (exchangeKey === "binance") params = { postOnly: true };
 
   try {
     let orderId;
@@ -2774,16 +2776,20 @@ async function maintainGrid(botId, currentPrice) {
   const PER_SIDE = 3;            // exactly 3 above + 3 below = 6 total
   const isDeribit = exchangeKey === "deribit";
   // Post-only for ALL exchanges — guarantees maker fee, never accidental taker.
-  //   Binance spot: timeInForce 'GTX' (Good Till Crossing = post-only)
-  //   Binance futures: postOnly: true
+  //   Binance (spot + futures): postOnly: true — ccxt maps it per market
   //   Deribit: post_only: true
   //   Hyperliquid: handled separately (Alo tif in hyperliquidNativeOrders)
   let orderParams = {};
   if (isDeribit) {
     orderParams = { post_only: true };
   } else if (exchangeKey === "binance") {
-    // Spot uses 'GTX'; futures use postOnly. CCXT accepts both; pass both for safety.
-    orderParams = { timeInForce: "GTX", postOnly: true };
+    // postOnly ONLY. ccxt turns it into a LIMIT_MAKER order on spot and
+    // adds timeInForce=GTX itself on futures. We used to also pass
+    // timeInForce: "GTX" "for safety" — fine on futures, but on SPOT it
+    // rides along on the LIMIT_MAKER order and Binance rejects every order
+    // with -1106 "Parameter 'timeInForce' sent when not required" (GTX isn't
+    // even a valid spot value), so a spot grid could never place anything.
+    orderParams = { postOnly: true };
   }
 
   const bid = bot.bestBid || currentPrice;
