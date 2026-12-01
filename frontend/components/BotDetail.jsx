@@ -40,7 +40,11 @@ export default function BotDetail({ bot }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
         <Stat label="Runtime" value={bot.runtimeStr || "—"} cls="blue" />
         <Stat label="Net PnL (after fees)" value={fmtCcy(stats.netPnl)} sub={`Gross: ${fmtCcy(stats.grossPnl)}`} cls="green" />
-        <Stat label="Total Fees Paid" value={fmtCcy(stats.totalFees)} cls="red" sub={stats.totalRoundTrips ? `Avg: ${fmtCcy(stats.rtFees / stats.totalRoundTrips)}/RT` : undefined} />
+        {/* rtFees = the real fees on this run's closed round trips — the same
+            amount Net PnL deducts. stats.totalFees sums the per-fill fee,
+            which Binance leaves at 0 at fill time (the real fee is looked up
+            only when the round trip closes), so the card always read $0.00. */}
+        <Stat label="Total Fees Paid" value={fmtCcy(stats.rtFees)} cls="red" sub={stats.totalRoundTrips ? `Avg: ${fmtCcy(stats.rtFees / stats.totalRoundTrips)}/RT` : undefined} />
         <Stat label="Round Trips" value={stats.totalRoundTrips ?? 0} cls="blue" sub={`Pending: ${stats.pendingLegs ?? 0}`} />
       </div>
 
